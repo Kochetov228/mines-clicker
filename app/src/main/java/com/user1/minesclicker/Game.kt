@@ -53,6 +53,16 @@ val UPGRADES = listOf(
     UpgInfo("idle", "Ночная смена", "🌙", "+10% офлайн-дохода", 1200, 2.00, 10)
 )
 
+data class Preset(val name: String, val emoji: String, val size: Int, val mines: Int)
+
+val PRESETS = listOf(
+    Preset("Двор", "🏘", 9, 10),
+    Preset("Любитель", "⛏", 12, 25),
+    Preset("Профи", "🏭", 16, 40),
+    Preset("Хардкор", "🚀", 16, 70),
+    Preset("АД", "🔥", 20, 120)
+)
+
 data class Mod(
     val id: String,
     val name: String,
@@ -70,7 +80,7 @@ val MODS = listOf(
     Mod("timer", "Секундомер", "⏱", "+40%, 60 секунд на уровень", 40, 22, "timer"),
     Mod("risk", "Всё или ничего", "💀", "+100% за уровень, щиты не спасают", 100, 30, "risk"),
     Mod("moving", "Живые мины", "🧨", "+70%, каждые 12 сек добавляется мина", 70, 36, "moving"),
-    Mod("tiny", "3×3 АД", "🔥", "+80%, поле 3×3 и 7 мин", 80, 44, "tiny"),
+    Mod("tiny", "3×3 АД", "🔥", "+80%, поле 3×3 и 5 мин", 80, 44, "tiny"),
     Mod("teleport", "Телепорт", "✨", "+30%, сам открывает клетки", 30, 18, "teleport"),
     Mod("panic", "Кнопка ПАНИКА", "🚨", "+35%, открывает 3 случайные клетки", 35, 26, "panic"),
     Mod("tax", "Кот-налог", "🐱", "+20%, кот забирает 10% монет", 20, 8, "tax"),
@@ -103,10 +113,18 @@ val MODS = listOf(
     Mod("friday", "Пятница", "🍺", "+35% монет", 35, 72),
     Mod("moon", "Луна в Козероге", "🌕", "+25% монет", 25, 76),
     Mod("philosoph", "Мина-философ", "🤔", "+45% монет", 45, 80),
-    Mod("skydive", "Без парашюта", "🎈", "+70% монет", 70, 86)
+    Mod("skydive", "Без парашюта", "🎈", "+70% монет", 70, 86),
+    Mod("billiard", "Бильярдный кий", "🎱", "+40%, шар раскидывает мины", 40, 20, "billiard"),
+    Mod("pacman", "Пакман", "🟡", "+45%, съедает мину раз в 7 сек", 45, 32, "pacman"),
+    Mod("tetris", "Тетрис", "🟦", "+35%, открывает ряд", 35, 38, "tetris"),
+    Mod("worm", "Червячок", "🪱", "+50%, взрыв открывает 3×3", 50, 46, "worm"),
+    Mod("bird", "Птица", "🐦", "+30%, открывает столбец", 30, 28, "bird"),
+    Mod("mario", "Гриб", "🍄", "+25%, открывает 2 клетки", 25, 24, "mario")
 )
 
 val MODS_BY_ID: Map<String, Mod> = MODS.associateBy { it.id }
+
+val CHAOS_KEYS = listOf("billiard", "pacman", "tetris", "worm", "bird", "mario")
 
 class Board(val size: Int, var mineCount: Int, private val seed: Long) {
     val total = size * size
@@ -189,6 +207,55 @@ class Board(val size: Int, var mineCount: Int, private val seed: Long) {
 
     fun minedIndices(): List<Int> = (0 until total).filter { mine[it] }
 
+    fun removeMine() {
+        val mines = (0 until total).filter { mine[it] }
+        if (mines.isEmpty()) return
+        val i = mines.random(rnd)
+        mine[i] = false
+        mineCount -= 1
+        recalc()
+    }
+
+    fun moveMine() {
+        val mines = (0 until total).filter { mine[it] }
+        val free = (0 until total).filter { !mine[it] && !open[it] }
+        if (mines.isEmpty() || free.isEmpty()) return
+        val from = mines.random(rnd)
+        val to = free.random(rnd)
+        mine[from] = false
+        mine[to] = true
+        recalc()
+    }
+
+    fun revealRow(y: Int) {
+        for (x in 0 until size) {
+            val i = y * size + x
+            if (!mine[i] && !flag[i]) reveal(i)
+        }
+    }
+
+    fun revealCol(x: Int) {
+        for (y in 0 until size) {
+            val i = y * size + x
+            if (!mine[i] && !flag[i]) reveal(i)
+        }
+    }
+
+    fun revealAround(center: Int, radius: Int) {
+        val cx = center % size
+        val cy = center / size
+        for (dy in -radius..radius) {
+            for (dx in -radius..radius) {
+                val nx = cx + dx
+                val ny = cy + dy
+                if (nx in 0 until size && ny in 0 until size) {
+                    val i = ny * size + nx
+                    if (!mine[i] && !flag[i]) reveal(i)
+                }
+            }
+        }
+    }
+
     fun shownAdj(i: Int, lying: Boolean): Int {
         if (!lying) return adj[i]
         val h = (i * 7919 + 104729) % 7
@@ -223,13 +290,23 @@ class GameStore(private val ctx: Context) {
     var resultDengi by mutableStateOf(0)
     var resultNewBest by mutableStateOf(false)
     var shieldLeft by mutableStateOf(0)
+    var freePlay by mutableStateOf(false)
+        private set
+    var freePreset by mutableStateOf(0)
+        private set
+    var lastEvent by mutableStateOf("")
+        private set
+    var lastEventAt by mutableStateOf(0L)
+        private set
 
     private var passiveAcc = 0.0
     private var lastTickAt = System.currentTimeMillis()
     private var lastSaveAt = 0L
     private var lastMineAt = 0L
     private var lastTeleAt = 0L
+    private var lastChaosAt = 0L
     private var adCounter = 0
+    private val chaosRnd = Random(System.nanoTime())
 
     init {
         s = load()
@@ -380,11 +457,12 @@ class GameStore(private val ctx: Context) {
 
     fun startLevel(w: Int, l: Int): Boolean {
         if (!isUnlocked(w, l)) return false
+        freePlay = false
         var size = levelSize(w, l)
         var mines = levelMines(w, l)
         if (has("tiny")) {
             size = 3
-            mines = 7
+            mines = 5
         } else {
             if (has("bigboard")) size += 2
             if (has("dense")) mines = (mines * 1.5).toInt()
@@ -405,6 +483,7 @@ class GameStore(private val ctx: Context) {
         startedAt = System.currentTimeMillis()
         lastMineAt = startedAt
         lastTeleAt = startedAt
+        lastChaosAt = startedAt
         shieldLeft = if (has("noshield") || has("hard") || has("risk")) 0 else upLevel("shield")
         b.started = true
         // первый ход безопасный: открываем центральную клетку
@@ -412,7 +491,44 @@ class GameStore(private val ctx: Context) {
         b.start(center)
         val det = upLevel("detector")
         repeat(det) { b.revealRandomSafe() }
+        checkWin()
         return true
+    }
+
+    fun startFree(index: Int): Boolean {
+        val p = PRESETS[index.coerceIn(0, PRESETS.lastIndex)]
+        freePlay = true
+        freePreset = index.coerceIn(0, PRESETS.lastIndex)
+        val b = Board(p.size, p.mines, System.currentTimeMillis())
+        board = b
+        curW = 0
+        curL = 0
+        mistakes = 0
+        finished = false
+        resultWin = false
+        resultCoins = 0
+        resultStars = 0
+        resultDengi = 0
+        resultNewBest = false
+        flagMode = false
+        startedAt = System.currentTimeMillis()
+        lastMineAt = startedAt
+        lastTeleAt = startedAt
+        lastChaosAt = startedAt
+        shieldLeft = if (has("noshield") || has("hard") || has("risk")) 0 else upLevel("shield")
+        val center = (p.size / 2) * p.size + (p.size / 2)
+        b.start(center)
+        repeat(upLevel("detector")) { b.revealRandomSafe() }
+        checkWin()
+        return true
+    }
+
+    fun retry(): Boolean = if (freePlay) startFree(freePreset) else startLevel(curW, curL)
+
+    fun freeReward(): Long {
+        val p = PRESETS[freePreset.coerceIn(0, PRESETS.lastIndex)]
+        val base = 30.0 * p.size + 40.0 * p.mines
+        return (base * modBonus() * (1.0 + 0.1 * upLevel("reward")) * (1.0 + 0.15 * s.prestige)).toLong()
     }
 
     fun tap(i: Int) {
@@ -532,6 +648,42 @@ class GameStore(private val ctx: Context) {
                 b.revealRandomSafe()
                 checkWin()
             }
+            if (now - lastChaosAt > 7000) {
+                val chaos = CHAOS_KEYS.filter { has(it) }
+                if (chaos.isNotEmpty()) {
+                    lastChaosAt = now
+                    val key = chaos[chaosRnd.nextInt(chaos.size)]
+                    val msg = when (key) {
+                        "billiard" -> {
+                            b.moveMine()
+                            "🎱 Шар раскидал мины"
+                        }
+                        "pacman" -> {
+                            b.removeMine()
+                            "🟡 Пакман съел мину"
+                        }
+                        "tetris" -> {
+                            b.revealRow(chaosRnd.nextInt(b.size))
+                            "🟦 Тетрис открыл ряд"
+                        }
+                        "worm" -> {
+                            b.revealAround(chaosRnd.nextInt(b.total), 1)
+                            "🪱 Взрыв открыл 3×3"
+                        }
+                        "bird" -> {
+                            b.revealCol(chaosRnd.nextInt(b.size))
+                            "🐦 Птица открыла столбец"
+                        }
+                        else -> {
+                            repeat(2) { b.revealRandomSafe() }
+                            "🍄 Гриб открыл клетки"
+                        }
+                    }
+                    lastEvent = msg
+                    lastEventAt = now
+                    checkWin()
+                }
+            }
             val limit = timeLimitMs()
             if (limit > 0 && now - startedAt > limit) finish(false)
         }
@@ -546,7 +698,15 @@ class GameStore(private val ctx: Context) {
         finished = true
         resultWin = won
         if (won) {
-            val key = "$curW-$curL"
+            if (freePlay) {
+                val gain = freeReward()
+                s = s.copy(coins = s.coins + gain)
+                resultCoins = gain
+                resultStars = 0
+                resultNewBest = false
+                resultDengi = 0
+            } else {
+                val key = "$curW-$curL"
             val st = when {
                 mistakes == 0 -> 3
                 mistakes == 1 -> 2
@@ -568,6 +728,7 @@ class GameStore(private val ctx: Context) {
             resultStars = st
             resultNewBest = best > prev
             resultDengi = if (bossFirst) 1 else 0
+            }
             checkAchievements()
         }
         persist()
@@ -576,7 +737,7 @@ class GameStore(private val ctx: Context) {
     fun shouldShowAd(): Boolean {
         if (adFree()) return false
         adCounter += 1
-        return adCounter % 3 == 0
+        return adCounter % 4 == 0
     }
 
     private fun checkAchievements() {

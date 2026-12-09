@@ -77,7 +77,7 @@ private val NUM_COLORS = listOf(
     Color(0xFFFB923C), Color(0xFF22D3EE), Color(0xFFF472B6), Color(0xFFE5E7EB)
 )
 
-enum class Scr { HOME, LEVELS, GAME, RESULT, SHOP, MODS, PRESTIGE }
+enum class Scr { HOME, LEVELS, FREE, GAME, RESULT, SHOP, MODS, PRESTIGE }
 
 data class FakeAd(
     val title: String,
@@ -183,6 +183,7 @@ fun Root(game: GameStore) {
                     onShop = { scr = Scr.SHOP },
                     onMods = { scr = Scr.MODS },
                     onPrestige = { scr = Scr.PRESTIGE },
+                    onFree = { scr = Scr.FREE },
                     onAdBlock = {
                         if (game.buyAdBlock()) toast(ctx, "ADD BLOCK активен 7 дней. Реклама ушла.")
                         else toast(ctx, "Нужна 1 деньга. Заработай на боссе или престиже.")
@@ -201,19 +202,25 @@ fun Root(game: GameStore) {
                 Scr.GAME -> GameScreen(
                     game = game,
                     onExit = {
+                        val back = if (game.freePlay) Scr.FREE else Scr.LEVELS
                         game.abort()
-                        scr = Scr.LEVELS
+                        scr = back
                     },
                     onEnd = { scr = Scr.RESULT }
+                )
+                Scr.FREE -> FreeScreen(
+                    game = game,
+                    onStart = { idx -> if (game.startFree(idx)) scr = Scr.GAME },
+                    onBack = { scr = Scr.HOME }
                 )
                 Scr.RESULT -> ResultScreen(
                     game = game,
                     onClaim = {
-                        scr = Scr.LEVELS
+                        scr = if (game.freePlay) Scr.FREE else Scr.LEVELS
                         if (game.shouldShowAd()) ad = FAKE_ADS.random()
                     },
                     onRetry = {
-                        if (game.startLevel(game.curW, game.curL)) scr = Scr.GAME else scr = Scr.LEVELS
+                        if (game.retry()) scr = Scr.GAME else scr = Scr.LEVELS
                     }
                 )
                 Scr.SHOP -> ShopScreen(game, onBack = { scr = Scr.HOME })
@@ -244,6 +251,7 @@ fun Root(game: GameStore) {
 fun HomeScreen(
     game: GameStore,
     onPlay: () -> Unit,
+    onFree: () -> Unit,
     onShop: () -> Unit,
     onMods: () -> Unit,
     onPrestige: () -> Unit,
@@ -333,6 +341,18 @@ fun HomeScreen(
             colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White)
         ) {
             Text("▶ ИГРАТЬ · УРОВНИ", fontSize = 18.sp, fontWeight = FontWeight.Black)
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = onFree,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Panel2, contentColor = Color.White)
+        ) {
+            Text("🎯 СВОБОДНАЯ ИГРА · КЛАССИКА", fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
 
         Spacer(Modifier.height(10.dp))
@@ -554,6 +574,53 @@ fun LevelsScreen(
     }
 }
 
+// ---------- Свободная игра ----------
+
+@Composable
+fun FreeScreen(game: GameStore, onStart: (Int) -> Unit, onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← Назад", color = Muted) }
+            Spacer(Modifier.weight(1f))
+            Text("СВОБОДНАЯ ИГРА", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
+            Spacer(Modifier.weight(1f))
+            Text("⭐ ${game.totalStars()}", color = Gold, fontSize = 12.sp)
+        }
+        Text(
+            "Классический сапёр: выбирай размер поля и количество мин. Награда зависит от сложности.",
+            fontSize = 11.sp,
+            color = Muted
+        )
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(PRESETS.size) { idx ->
+                val p = PRESETS[idx]
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Panel)
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(p.emoji, fontSize = 26.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 15.sp)
+                            Text("${p.size}×${p.size} · ${p.mines} мин", fontSize = 11.sp, color = Muted)
+                        }
+                        Button(
+                            onClick = { onStart(idx) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.Black)
+                        ) {
+                            Text("ИГРАТЬ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---------- Игровое поле ----------
 
 @Composable
@@ -581,7 +648,8 @@ fun GameScreen(game: GameStore, onExit: () -> Unit, onEnd: () -> Unit) {
             TextButton(onClick = onExit) { Text("← Выйти", color = Muted, fontSize = 12.sp) }
             Spacer(Modifier.weight(1f))
             Text(
-                "${WORLD_NAMES[game.curW]} · ${game.curL + 1}",
+                if (game.freePlay) PRESETS[game.freePreset].name
+                else "${WORLD_NAMES[game.curW]} · ${game.curL + 1}",
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 fontSize = 14.sp
@@ -598,10 +666,16 @@ fun GameScreen(game: GameStore, onExit: () -> Unit, onEnd: () -> Unit) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("💣 ${b.mineCount - b.flagsUsed}", fontSize = 12.sp, color = Muted)
+            Text("🔓 ${(b.total - b.mineCount - b.revealedCount).coerceAtLeast(0)}", fontSize = 12.sp, color = Muted)
             Text("🛡 ${shieldText(game)}", fontSize = 12.sp, color = Muted)
             Text("💥 ${game.mistakes}", fontSize = 12.sp, color = Muted)
             Spacer(Modifier.weight(1f))
             if (game.has("tax")) Text("🐱 -10%", fontSize = 12.sp, color = Gold)
+        }
+
+        if (game.lastEvent.isNotEmpty() && now - game.lastEventAt < 3500) {
+            Spacer(Modifier.height(4.dp))
+            Text(game.lastEvent, fontSize = 12.sp, color = Gold, fontFamily = FontFamily.Monospace)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -762,11 +836,19 @@ fun ResultScreen(game: GameStore, onClaim: () -> Unit, onRetry: () -> Unit) {
             color = if (game.resultWin) Accent else Danger
         )
         if (game.resultWin) {
-            Text(
-                "★".repeat(game.resultStars) + "☆".repeat(3 - game.resultStars),
-                fontSize = 30.sp,
-                color = Gold
-            )
+            if (game.freePlay) {
+                Text(
+                    "Свободная игра · ${PRESETS[game.freePreset].name}",
+                    fontSize = 13.sp,
+                    color = Accent
+                )
+            } else {
+                Text(
+                    "★".repeat(game.resultStars) + "☆".repeat(3 - game.resultStars),
+                    fontSize = 30.sp,
+                    color = Gold
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Text("+${fmt(game.resultCoins)} 💰", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Gold)
             if (game.resultNewBest) {
