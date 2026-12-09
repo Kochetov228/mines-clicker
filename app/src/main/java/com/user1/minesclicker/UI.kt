@@ -598,7 +598,7 @@ fun GameScreen(game: GameStore, onExit: () -> Unit, onEnd: () -> Unit) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("💣 ${b.mineCount - b.flagsUsed}", fontSize = 12.sp, color = Muted)
-            Text("🛡 $shieldText(game)", fontSize = 12.sp, color = Muted)
+            Text("🛡 ${shieldText(game)}", fontSize = 12.sp, color = Muted)
             Text("💥 ${game.mistakes}", fontSize = 12.sp, color = Muted)
             Spacer(Modifier.weight(1f))
             if (game.has("tax")) Text("🐱 -10%", fontSize = 12.sp, color = Gold)
